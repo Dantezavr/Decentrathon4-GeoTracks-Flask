@@ -1,0 +1,324 @@
+<!-- templates/index.html -->
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>inDrive GeoTracks — Спрос • Безопасность • Surge • Покрытие</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+
+  <style>
+    :root{
+      --bg:#0f1115; --card:#151923; --stroke:#1f2430; --text:#e5e7eb; --muted:#94a3b8;
+    }
+    body{background:var(--bg);color:var(--text)}
+    #map{height:72vh;border-radius:16px}
+    .tab{padding:6px 10px;border-radius:10px;cursor:pointer}
+    .tab-active{background:#1f2937;color:#fff}
+    .card{background:var(--card);border:1px solid var(--stroke);border-radius:16px}
+    .legend{position:fixed;right:24px;top:170px;width:280px;background:#0b0e14;border:1px solid var(--stroke);
+      border-radius:12px;padding:12px 14px;box-shadow:0 8px 24px rgba(0,0,0,.25);color:#cbd5e1;z-index:500;font-size:12px}
+    .legend h4{margin:0 0 6px 0;font-weight:600;color:var(--text);font-size:13px}
+    .scale{height:10px;border-radius:6px;border:1px solid #0f172a;margin:6px 0}
+    .ticks{display:flex;justify-content:space-between;color:var(--muted)}
+    .hide{display:none}
+  </style>
+</head>
+<body>
+  <div class="max-w-7xl mx-auto px-3 py-4">
+
+    <!-- Header + upload -->
+    <div class="flex items-center justify-between gap-3 flex-wrap">
+      <h1 class="text-2xl font-bold">inDrive GeoTracks — Спрос • Безопасность • Surge • Покрытие</h1>
+      <div class="flex items-center gap-2">
+        <input id="fileInput" type="file" accept=".csv,text/csv" class="block w-64 text-sm bg-transparent"/>
+        <button id="uploadBtn" type="button" class="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg">Загрузить CSV</button>
+        <span id="datasetMeta" class="text-xs text-slate-400 ml-2"></span>
+      </div>
+    </div>
+
+    <!-- KPIs -->
+    <div id="kpis" class="grid grid-cols-4 gap-3 mt-3">
+      <div class="card p-3"><div class="text-xs text-slate-400">Поездок</div><div id="kpi-trips" class="text-2xl font-bold">—</div></div>
+      <div class="card p-3"><div class="text-xs text-slate-400">Горячих зон</div><div id="kpi-hot" class="text-2xl font-bold">—</div></div>
+      <div class="card p-3"><div class="text-xs text-slate-400">Макс. риск</div><div id="kpi-risk" class="text-2xl font-bold">—</div></div>
+      <div class="card p-3"><div class="text-xs text-slate-400">Аномалий</div><div id="kpi-anom" class="text-2xl font-bold">—</div></div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="mt-4 flex gap-2 flex-wrap">
+      <button class="tab tab-active" data-tab="demand">Теплокарта</button>
+      <button class="tab" data-tab="safety">Маяки безопасности</button>
+      <button class="tab" data-tab="alloc">Распределение</button>
+      <button class="tab" data-tab="surge">Surge-кандидаты</button>
+      <button class="tab" data-tab="cover">Гарантия покрытия</button>
+    </div>
+
+    <div class="mt-3 grid grid-cols-12 gap-3">
+      <!-- LEFT PANELS -->
+      <div class="col-span-3 card p-3 space-y-6">
+
+        <!-- ====== HEATMAP PANEL ====== -->
+        <div id="panel-demand">
+          <div class="font-semibold mb-2">Настройки теплокарты</div>
+
+          <p class="text-xs text-slate-400 mb-2">
+            Карта показывает <b>количество посадок</b> по H3-ячейкам на выбранный период.<br>
+            Чем темнее — тем выше спрос. Включи опцию «Пункты встречи», чтобы подсветить
+            стабильные низкорисковые точки, где удобно подбирать пассажиров.
+          </p>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="text-sm">С (час):</label>
+              <input id="hmFrom" type="number" min="0" max="23" value="18" class="w-full border rounded p-1 bg-transparent"/>
+            </div>
+            <div>
+              <label class="text-sm">По (час):</label>
+              <input id="hmTo" type="number" min="0" max="23" value="18" class="w-full border rounded p-1 bg-transparent"/>
+            </div>
+          </div>
+
+          <label class="text-sm mt-2">Агрегация по часам:</label>
+          <select id="hmAgg" class="w-full border rounded p-1 bg-transparent">
+            <option value="sum">сумма</option>
+            <option value="avg">среднее</option>
+            <option value="max">максимум</option>
+          </select>
+
+          <div class="grid grid-cols-2 gap-2 mt-2">
+            <div>
+              <label class="text-sm">H3-разрешение</label>
+              <select id="hmRes" class="w-full border rounded p-1 bg-transparent">
+                <option value="7">r7 (крупно)</option>
+                <option value="8" selected>r8 (средне)</option>
+                <option value="9">r9 (детально)</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-sm">Старт/Финиш</label>
+              <select id="hmUseEnd" class="w-full border rounded p-1 bg-transparent">
+                <option value="0" selected>старт поездок</option>
+                <option value="1">финиш поездок</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 mt-2">
+            <div>
+              <label class="text-sm">Палитра</label>
+              <select id="hmPalette" class="w-full border rounded p-1 bg-transparent">
+                <option value="greens" selected>зелёная</option>
+                <option value="blues">синяя</option>
+                <option value="viridis">viridis-lite</option>
+                <option value="cbf">для дальтоников</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-sm">Ступеней</label>
+              <input id="hmSteps" type="range" min="5" max="9" step="1" value="7" class="w-full">
+            </div>
+          </div>
+
+
+
+          <div class="flex items-center gap-2 text-sm mt-3">
+            <input type="checkbox" id="meet"/> <span>Показать «пункты встречи»</span>
+          </div>
+
+          <p class="text-xs text-slate-400 mt-2">
+            «Пункты встречи» — H3-ячейки со <b>стабильным</b> стартовым потоком, <b>низким риском</b> и
+            <b>малой вариативностью</b> по часам. Рекомендуем там назначать встречу пассажиру и водителю.
+          </p>
+
+          <div class="mt-3 flex gap-2">
+            <button id="btnReset" class="text-xs px-2 py-1 bg-slate-700 rounded hover:bg-slate-600">Сброс вида</button>
+            <button id="btnShot" class="text-xs px-2 py-1 bg-slate-700 rounded hover:bg-slate-600">Скачать PNG</button>
+          </div>
+        </div>
+
+        <!-- ====== SAFETY PANEL (минимум контролов) ====== -->
+        <div id="panel-safety" class="hide">
+          <div class="font-semibold mb-2">Параметры безопасности</div>
+          <label class="inline-flex items-center gap-2 text-sm"><input id="sNight" type="checkbox"> Ночной режим</label>
+          <div class="mt-2">
+            <label class="inline-flex items-center gap-2 text-sm"><input id="sInc" type="checkbox" checked> Показать дорожные инциденты</label>
+          </div>
+		  <!-- вставь сразу после чекбокса #sInc -->
+		  <div class="mt-2">
+		    <label class="inline-flex items-center gap-2 text-sm">
+			  <input id="sRoute" type="checkbox">
+			  Режим «Безопасный маршрут A→B» (не доделан)
+		    </label>
+		    <button id="sRouteClear" type="button"
+				    class="mt-2 border rounded px-2 py-1 bg-transparent">
+			  Сбросить маршрут
+		    </button>
+		    <div class="text-xs opacity-80 mt-1">
+			  Кликни по карте точку A, затем точку B. Третьим кликом — начать заново.
+		    </div>
+		  </div>
+
+		  
+        </div>
+
+        <!-- ====== ALLOC PANEL ====== -->
+        <div id="panel-alloc" class="hide">
+          <div class="font-semibold mb-2">Распределение водителей</div>
+          <p class="text-xs text-slate-400">Базовая выдача по прогнозу спроса на час. «Безопасная выдача» снижает вес ячеек с высоким риском.</p>
+          <div class="mt-2">
+            <label class="text-sm">Водителей: <span id="allocDriversVal">100</span></label>
+            <input id="allocDrivers" type="range" min="10" max="1000" value="100" class="w-full">
+          </div>
+          <div class="mt-2">
+            <label class="text-sm">Час (необязательно):</label>
+            <input id="allocHour" type="number" min="0" max="23" placeholder="текущий" class="w-full border rounded p-1 bg-transparent">
+          </div>
+          <div class="mt-2">
+            <label class="text-sm">Чувствительность к риску (α): <span id="allocAlphaVal">0.30</span></label>
+            <input id="allocAlpha" type="range" min="0" max="1" step="0.05" value="0.30" class="w-full">
+          </div>
+          <label class="inline-flex items-center gap-2 text-sm mt-2"><input id="allocSafe" type="checkbox"> Включить safety-aware выдачу</label>
+        </div>
+
+		<!-- ====== SURGE PANEL ====== -->
+		<div id="panel-surge" class="hide">
+		  <div class="font-semibold mb-2">Surge-кандидаты (MVP)</div>
+
+		  <div class="text-xs text-slate-400 space-y-1">
+			<p>
+			  Вкладка помогает быстро наметить зоны для временного множителя,
+			  когда спрос в выбранный час выше обычного уровня.
+			</p>
+			<ul class="list-disc pl-5">
+			  <li>
+				<b>Индекс всплеска</b> = спрос в выбранный час ÷ медиана спроса по этой же ячейке
+				за весь период данных. <i>1.0</i> — норма, <i>1.3</i> — на 30% выше, <i>2.0</i> — вдвое выше.
+			  </li>
+			  <li>
+				<b>Рекомендованный множитель</b> — подсказка к какому уровню имеет смысл
+				поднять цену: по умолчанию <b>×1.8</b>, если индекс ≥ <b>1.5</b>, иначе <b>×1.0</b>.
+				Порог и множитель — заглушки для MVP и должны калиброваться под рынок/час.
+			  </li>
+			  <li>
+				<b>Цвет гекса</b> показывает силу всплеска: от бледно-жёлтого (обычно)
+				к красному (сильный пик). В центре ячейки выводится «×…» — тот самый
+				рекомендованный множитель.
+			  </li>
+			  <li>
+				Клик по ячейке открывает карточку с числовыми значениями (индекс, множитель).
+			  </li>
+			</ul>
+		  </div>
+
+		  <div class="mt-2">
+			<label class="text-sm">
+			  Час (локально +5): <span id="surgeHourVal">18</span>
+			  <span
+				class="ml-1 text-xs opacity-70 cursor-help"
+				title="Перемести ползунок — покажем ячейки, где в этот час спрос выше их обычного уровня.">
+				?
+			  </span>
+			</label>
+			<input id="surgeHour" type="range" min="0" max="23" value="18" class="w-full">
+		  </div>
+		</div>
+
+		<!-- ====== COVER PANEL ====== -->
+		<div id="panel-cover" class="hide">
+		  <div class="font-semibold mb-2">Гарантия покрытия</div>
+
+		  <div class="text-xs text-slate-400 space-y-1">
+			<p>
+			  Эта вкладка показывает, насколько выбранные <b>опорные точки (k)</b> и радиус <b>R</b>
+			  позволяют «накрыть» реальный спрос. 
+			</p>
+			<ul class="list-disc pl-5">
+			  <li>Хватает ли нам стоянок/хабов, чтобы закрыть основные зоны спроса?</li>
+			  <li>Как меняется покрытие в течение суток и где остаются «дыры»?</li>
+			  <li>Какое среднее время ожидания получится при текущих настройках?</li>
+			</ul>
+			<p>
+			  <b>Покрытие</b> — доля всех поездок, попадающих в радиус <b>R</b> от опорных ячеек. 
+			  Чем выше процент, тем меньше вероятность, что клиент останется без водителя рядом.  
+			  <br>Фиолетовые точки на карте — опорные ячейки, полупрозрачная область — зона, которую они «накрывают».
+			</p>
+			<p>
+			  Вкладка помогает решать: сколько точек реально нужно, какой радиус считать достаточным, 
+			  и куда направлять промо или водителей для улучшения покрытия.
+			</p>
+		  </div>
+
+		  <div class="mt-3">
+			<label class="text-sm">
+			  Опорных точек (k): <span id="coverKVal">—</span>
+			  <span class="opacity-70">из <span id="coverKMax">—</span></span>
+			  <span title="k — сколько опорных H3-ячеек выбираем как хабы. Обычно 10–200 достаточно."
+					class="ml-1 text-xs opacity-70 cursor-help">?</span>
+			</label>
+			<input id="coverK" type="range" min="5" max="200" value="20" class="w-full">
+		  </div>
+
+		  <div class="mt-2">
+			<label class="text-sm">
+			  Радиус (R, k-rings): <span id="coverRVal">1</span>
+			  <span title="R — сколько колец соседей H3 считаем покрытием: R=0 только сама ячейка, R=1 — ближайшие соседи и т.д."
+					class="ml-1 text-xs opacity-70 cursor-help">?</span>
+			</label>
+			<input id="coverR" type="range" min="0" max="3" value="1" class="w-full">
+		  </div>
+
+		  <div class="mt-2">
+			<div class="flex items-center gap-2">
+			  <label class="text-sm m-0">
+				Время (час): <span id="coverHourLabel">текущий</span>
+			  </label>
+			  <button id="coverPlay" type="button" class="px-2 py-0.5 border rounded bg-transparent"
+					  title="Автопрокрутка 0→23. Показывает, как покрытие меняется по времени.">▶︎</button>
+			  <span title="Выбери час, по которому считаем покрытие. При включённой автопрокрутке час меняется автоматически."
+					class="text-xs opacity-70 cursor-help">?</span>
+			</div>
+			<input id="coverHour" type="range" min="0" max="23" step="1" value="18" class="w-full">
+		  </div>
+		</div>
+
+
+
+      </div>
+
+      <!-- MAP -->
+      <div class="col-span-9 relative">
+        <div id="map"></div>
+
+        <div class="legend" id="legend">
+          <h4 id="legendTitle">Теплокарта спроса</h4>
+          <div id="legendScale" class="scale"></div>
+          <div class="ticks"><span id="legendMin">низкий</span><span>…</span><span id="legendMax">высокий</span></div>
+          <div id="legendNotes" class="mt-2 text-[11px] text-slate-400">
+            Левый и правый край соответствуют выбранной шкале (локальной или глобальной).
+          </div>
+        </div>
+
+        <p class="text-xs text-slate-500 mt-2">Leaflet + H3. Данные обезличены.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Базовая логика приложения (инициализация карты, табы, загрузка CSV, KPI, fit bounds) -->
+  <script src="/static/js/core.js"></script>
+  <script src="/static/js/cover.js?v=1"></script>
+  <script src="/static/js/alloc.js?v=3.3"></script>
+  <!-- Теплокарта — новая версия -->
+  <script src="/static/js/heatmap.js"></script>
+  <!-- Остальные вкладки (оставлены как у тебя) -->
+  <script src="/static/js/safety.js"></script>
+  <script src="/static/js/surge.js"></script>
+  <script src="/static/js/cover.js"></script>
+</body>
+</html>
